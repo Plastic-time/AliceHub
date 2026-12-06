@@ -186,6 +186,8 @@ private:
 		if (fio->seek(DIGIT_FONT_OFFSET, SEEK_SET) ||
 			!fio->read(digit_font, sizeof(digit_font))) {
 			WARNING("%s: too short", EXECUTABLE_NAME);
+		} else {
+			digit_font_loaded = true;
 		}
 		if (fio->seek(ICON_DIGIT_FONT_OFFSET, SEEK_SET) ||
 			!fio->read(icon_digit_font, sizeof(icon_digit_font))) {
@@ -197,6 +199,7 @@ private:
 			WARNING("%s: too short", EXECUTABLE_NAME);
 		} else {
 			load_mouse_cursor(cursor_data);
+			mouse_cursor_loaded = true;
 		}
 	}
 
@@ -293,13 +296,14 @@ private:
 
 	// Draws a Shift_JIS string at (x,y) of a screen in 16-pixel color 0,
 	// leaving the message window state as it was.
-	void draw_status_text(int screen, int x, int y, std::string_view text) {
+	void draw_status_text(int screen, int x, int y, std::string_view text,
+						  bool hankaku = false) {
 		AGS::TextContext saved_text = ags->text;
 		int saved_screen = ags->dest_screen;
 		bool saved_hankaku = ags->draw_hankaku;
 		bool saved_menu = ags->draw_menu;
 		ags->dest_screen = screen;
-		ags->draw_hankaku = false;
+		ags->draw_hankaku = hankaku;
 		ags->draw_menu = false;
 		ags->text.font_size = 16;
 		ags->text.font_color = 0;
@@ -654,8 +658,19 @@ private:
 		if (!cg)
 			return;
 		map_palette_page = page;
-		if (bank != 2 || map_tile_bank_3_slot == 0) {
+		if (bank != 2) {
 			map_tile_cg[bank] = std::move(cg);
+			return;
+		}
+		if (map_tile_bank_3_slot == 0) {
+			// Some sheets are smaller than the 8x8 tiles, but the checkpoint
+			// stores the whole bank, so keep the third bank at full size.
+			map_tile_cg[bank] = ags->create_offscreen(
+				SHEET_COLS * TILE_SIZE, SHEET_COLS * TILE_SIZE);
+			SDL_FillRect(map_tile_cg[bank].surface(), nullptr, 0);
+			blit_sheet(map_tile_cg[bank], cg, 0, 0,
+					   std::min(cg.width(), SHEET_COLS * TILE_SIZE),
+					   std::min(cg.height(), SHEET_COLS * TILE_SIZE), 0, 0, false);
 			return;
 		}
 		if (map_tile_bank_3_slot > 16) {
@@ -1004,6 +1019,7 @@ private:
 	static constexpr int DIGIT_FONT_OFFSET = 0x7f82;
 
 	uint8_t digit_font[10][DIGIT_HEIGHT] = {};
+	bool digit_font_loaded = false;
 
 	void draw_digit(int screen, int digit, int x, int y) {
 		for (int row = 0; row < DIGIT_HEIGHT; row++) {
@@ -1030,6 +1046,14 @@ private:
 			i++;
 		if (i == 5)
 			i = 4;  // Zero still shows one digit in the last cell.
+		if (!digit_font_loaded) {
+			// Without ADVT2.COM, draw the digits with the text font.
+			std::string digits;
+			for (int j = i; j < 5; j++)
+				digits.push_back('0' + all[j]);
+			draw_status_text(screen, x + i * DIGIT_WIDTH, y, digits, true);
+			return;
+		}
 		for (; i < 5; i++)
 			draw_digit(screen, all[i], x + i * DIGIT_WIDTH, y);
 	}
@@ -1121,6 +1145,7 @@ private:
 		uint16_t silhouette[MOUSE_CURSOR_SIZE];  // body plus its outline
 	};
 	MouseCursor mouse_cursor = {};
+	bool mouse_cursor_loaded = false;
 
 	void load_mouse_cursor(const uint8_t* data) {
 		for (uint16_t* plane : {mouse_cursor.body, mouse_cursor.silhouette}) {
@@ -1437,20 +1462,32 @@ private:
 		int seen_x, seen_y;
 		get_cursor(&seen_x, &seen_y);
 		bool cursor_drawn = false;
+		// Without ADVT2.COM there is no cursor shape: keep the system
+		// pointer and frame the cell under the cursor instead.
+		SDL_Rect cursor_rect;
 		auto show_cursor = [&] {
-			SDL_ShowCursor(SDL_DISABLE);
-			draw_mouse_cursor(cursor_x, cursor_y);
+			if (mouse_cursor_loaded) {
+				SDL_ShowCursor(SDL_DISABLE);
+				draw_mouse_cursor(cursor_x, cursor_y);
+				cursor_rect = {cursor_x, cursor_y, MOUSE_CURSOR_SIZE, MOUSE_CURSOR_SIZE};
+			} else {
+				cursor_rect = cells[cursor_cell - 1].rect;
+				ags->box_line(SCREEN_FRONT, cursor_rect.x, cursor_rect.y,
+				              cursor_rect.x + cursor_rect.w - 1,
+				              cursor_rect.y + cursor_rect.h - 1, 15);
+			}
 			cursor_drawn = true;
 		};
 		auto hide_cursor = [&] {
 			if (!cursor_drawn)
 				return;
-			SDL_ShowCursor(SDL_ENABLE);
+			if (mouse_cursor_loaded)
+				SDL_ShowCursor(SDL_ENABLE);
 			ags->copy_screen(SCREEN_BACK, SCREEN_FRONT,
-			                 cursor_x, cursor_y,
-			                 cursor_x + MOUSE_CURSOR_SIZE - 1,
-			                 cursor_y + MOUSE_CURSOR_SIZE - 1,
-			                 cursor_x, cursor_y);
+			                 cursor_rect.x, cursor_rect.y,
+			                 cursor_rect.x + cursor_rect.w - 1,
+			                 cursor_rect.y + cursor_rect.h - 1,
+			                 cursor_rect.x, cursor_rect.y);
 			cursor_drawn = false;
 		};
 		show_cursor();
@@ -1659,6 +1696,8 @@ private:
 
 		map_view_drawn = false;
 		map_sprite_drawn = false;
+		// The next K redraws the direction panel.
+		key_last_mode = -1;
 		return true;
 	}
 
