@@ -666,6 +666,14 @@ static bool sco_scan_valid_utf8(const uint8_t *sco, int start, int page_size, in
 	return true;
 }
 
+// True when the run [start, end) ends on a GB2312 character (lead 0xa1-0xf7, trail 0xa1-0xfe)
+// rather than on a GBK extension pair.
+static bool sco_run_ends_with_gb2312(const uint8_t *sco, int start, int end) {
+	return end - start >= 2 &&
+	       sco[end - 2] >= 0xa1 && sco[end - 2] <= 0xf7 &&
+	       sco[end - 1] >= 0xa1 && sco[end - 1] <= 0xfe;
+}
+
 CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
 												  const uint8_t *sco,
 												  int start,
@@ -713,10 +721,7 @@ CharacterEncoding cjk_detect_sco_message_encoding(CharacterEncoding active_enc,
 		    (sco[gbk_end] == 'R' || sco[gbk_end] == 'A') &&
 		    gbk_end + 1 < sjis_end &&
 		    (sco[gbk_end + 1] == 0x20 || sco[gbk_end + 1] >= 0x80)) {
-			bool ends_with_gb2312 = (gbk_end - start >= 2 &&
-			                         sco[gbk_end - 2] >= 0xa1 && sco[gbk_end - 2] <= 0xf7 &&
-			                         sco[gbk_end - 1] >= 0xa1 && sco[gbk_end - 1] <= 0xfe);
-			if (!(ends_with_gb2312 && cjk_looks_like_gbk(gbk_probe))) {
+			if (!(sco_run_ends_with_gb2312(sco, start, gbk_end) && cjk_looks_like_gbk(gbk_probe))) {
 				int next_gbk_end = sco_scan_message_end(sco, gbk_end + 1, page_size, GBK, NULL, 0);
 				if (!sco_is_valid_cmd_at(sco, next_gbk_end, page_size))
 					return SHIFT_JIS;
@@ -736,6 +741,15 @@ bool cjk_sco_probe_is_gbk(const uint8_t *sco, int start, int page_size) {
 		return false;
 	if (cjk_detect_sco_message_encoding(GBK, sco, start, page_size) != GBK)
 		return false;
+	// When GBK ends on an extension pair (trail byte below 0xA1) whose trail byte Shift-JIS
+	// reads as the lead of a character that runs past the GBK end (e.g. 0xb6 0x81 then '？'
+	// 0x81 0x48), the GBK-sized probe cuts that character in half and scores a Shift-JIS
+	// error the text does not have. Score the Shift-JIS run instead. A run ending on a
+	// GB2312 character keeps the GBK-sized probe, as in cjk_detect_sco_message_encoding().
+	uint8_t sjis_probe[512];
+	int sjis_end = sco_scan_message_end(sco, start, page_size, SHIFT_JIS, sjis_probe, sizeof(sjis_probe));
+	if (sjis_end > gbk_end && !sco_run_ends_with_gb2312(sco, start, gbk_end))
+		return cjk_looks_like_gbk(sjis_probe);
 	return cjk_looks_like_gbk(gbk_probe);
 }
 

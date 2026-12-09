@@ -263,6 +263,20 @@ static void sco_message_encoding_test(void) {
 	ASSERT_EQUAL(cjk_detect_sco_message_encoding(GBK, sjis_voiced_comma, 0, sizeof(sjis_voiced_comma)), SHIFT_JIS);
 	ASSERT_TRUE(!cjk_sco_probe_is_gbk(sjis_voiced_comma, 0, sizeof(sjis_voiced_comma)));
 
+	// Rance 2 classic page 20 @ 0x0056a: Shift-JIS "ﾏだ､何ｶｱﾙﾉｶ？" + '!'. GBK pairs 0xb6 0x81
+	// and stops on 0x48 (the trail byte of '？'); the cut-off 0x81 must not count as a
+	// Shift-JIS error and switch the whole game to GBK.
+	const uint8_t r2_question[] = {
+		0xcf, 0x82, 0xbe, 0xa4, 0x89, 0xbd, 0xb6, 0xb1, 0xd9, 0xc9, 0xb6, 0x81, 0x48, '!'
+	};
+	ASSERT_TRUE(!cjk_sco_probe_is_gbk(r2_question, 0, sizeof(r2_question)));
+	// GBK "好像沒問題" + 'A': the Shift-JIS run stops at 0x5d (offset 5), long before the GBK
+	// end, so no Shift-JIS character is cut in half and the GBK-sized probe still decides.
+	const uint8_t gbk_trad_wait[] = {
+		0xba, 0xc3, 0xcf, 0xf1, 0x9b, 0x5d, 0x86, 0x96, 0xee, 0x7d, 'A'
+	};
+	ASSERT_TRUE(cjk_sco_probe_is_gbk(gbk_trad_wait, 0, sizeof(gbk_trad_wait)));
+
 	// Verify ZH 0 + Shift-JIS -> GBK transcoding renders recovered Yakata 456 staff label legibly.
 	const uint8_t staff_sjis[] = {
 		0x83, 0x58, 0x83, 0x5e, 0x83, 0x62, 0x83, 0x74, 0xc9,
