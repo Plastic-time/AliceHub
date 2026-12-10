@@ -270,12 +270,14 @@ static void sco_message_encoding_test(void) {
 		0xcf, 0x82, 0xbe, 0xa4, 0x89, 0xbd, 0xb6, 0xb1, 0xd9, 0xc9, 0xb6, 0x81, 0x48, '!'
 	};
 	ASSERT_TRUE(!cjk_sco_probe_is_gbk(r2_question, 0, sizeof(r2_question)));
-	// GBK "好像沒問題" + 'A': the Shift-JIS run stops at 0x5d (offset 5), long before the GBK
-	// end, so no Shift-JIS character is cut in half and the GBK-sized probe still decides.
-	const uint8_t gbk_trad_wait[] = {
+	// GBK "魅魔測試" + 'R' + "好像沒問題" + 'A': Shift-JIS reads 0x87 0x52 as one character and runs
+	// on into the second line. Only the byte that completes the cut character may be scored, not
+	// the second line, so the first line stays GBK.
+	const uint8_t gbk_two_lines[] = {
+		0xf7, 0xc8, 0xc4, 0xa7, 0x9c, 0x79, 0xd4, 0x87, 'R',
 		0xba, 0xc3, 0xcf, 0xf1, 0x9b, 0x5d, 0x86, 0x96, 0xee, 0x7d, 'A'
 	};
-	ASSERT_TRUE(cjk_sco_probe_is_gbk(gbk_trad_wait, 0, sizeof(gbk_trad_wait)));
+	ASSERT_TRUE(cjk_sco_probe_is_gbk(gbk_two_lines, 0, sizeof(gbk_two_lines)));
 
 	// Verify ZH 0 + Shift-JIS -> GBK transcoding renders recovered Yakata 456 staff label legibly.
 	const uint8_t staff_sjis[] = {
